@@ -14,10 +14,7 @@ class AgentSocketTest {
 
 	@Test
 	void repeatedCancellationDoesNotInterruptJobCleanup() throws Exception {
-		var field = AgentSocket.class.getDeclaredField("jobThreads");
-		field.setAccessible(true);
-		@SuppressWarnings("unchecked")
-		var jobThreads = (Map<String, AgentSocket.RunningJob>) field.get(null);
+		var jobThreads = getJobThreads();
 		var cancelJob = AgentSocket.class.getDeclaredMethod("cancelJob", String.class);
 		cancelJob.setAccessible(true);
 		var cleanupStarted = new CountDownLatch(1);
@@ -50,5 +47,12 @@ class AgentSocketTest {
 		}
 		assertFalse(thread.isAlive());
 		assertFalse(cleanupInterrupted.get(), "A repeated cancellation interrupted job cleanup");
+	}
+
+	@SuppressWarnings("unchecked")
+	private static Map<String, AgentSocket.RunningJob> getJobThreads() throws ReflectiveOperationException {
+		var field = AgentSocket.class.getDeclaredField("jobThreads");
+		field.setAccessible(true);
+		return (Map<String, AgentSocket.RunningJob>) field.get(null);
 	}
 }

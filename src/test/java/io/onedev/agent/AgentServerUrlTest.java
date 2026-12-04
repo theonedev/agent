@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.Function;
 
 import org.apache.commons.lang3.SerializationUtils;
 import org.eclipse.jetty.websocket.api.Session;
@@ -76,6 +77,7 @@ class AgentServerUrlTest {
 	private String serverUrl;
 	private AgentSocket socket;
 	private volatile boolean active = true;
+	private volatile Function<String, String> workspaceStatus = query -> Boolean.toString(active);
 	private final TaskLogger logger = new TaskLogger() {
 		@Override
 		public void log(String message, String sessionId) {
@@ -101,7 +103,10 @@ class AgentServerUrlTest {
 				else if (path.endsWith("run-server-step")) {
 					var result = SerializationUtils.serialize(new ServerStepResult(true));
 					body = ByteBuffer.allocate(8 + result.length).putInt(0).putInt(result.length).put(result).array();
-				} else if (path.endsWith("job-running") || path.endsWith("workspace-active")) {
+				} else if (path.endsWith("workspace-active")) {
+					body = workspaceStatus.apply(exchange.getRequestURI().getQuery()).getBytes(UTF_8);
+					exchange.getResponseHeaders().set("Content-Type", "text/plain");
+				} else if (path.endsWith("job-running")) {
 					body = Boolean.toString(active).getBytes(UTF_8);
 					exchange.getResponseHeaders().set("Content-Type", "application/json");
 				}
@@ -310,6 +315,68 @@ class AgentServerUrlTest {
 			serving.remove("serve");
 			jobShells.remove("shell");
 			workspaceShells.remove("shell");
+		}
+	}
+
+	@Test
+	void workspaceHousekeepingSkipsRegistrationsAddedOrReplacedDuringStatusCheck() throws Exception {
+		Map<String, AgentSocket.WorkspaceTask<?>> provisioning = state("workspaceProvisionTasks");
+		Map<String, AgentSocket.WorkspaceTask<?>> serving = state("workspaceServeTasks");
+		Map<String, WorkspaceShellSession> shells = state("workspaceShellSessions");
+		var oldProvision = new AgentSocket.WorkspaceTask<>(serverUrl, () -> null);
+		var oldServe = new AgentSocket.WorkspaceTask<>(serverUrl, () -> null);
+		var oldShell = mock(WorkspaceShellSession.class);
+		when(oldShell.getWorkspaceToken()).thenReturn("old");
+		when(oldShell.getServerUrl()).thenReturn(serverUrl);
+		var newProvision = new AgentSocket.WorkspaceTask<>(serverUrl, () -> null);
+		var newServe = new AgentSocket.WorkspaceTask<>(serverUrl, () -> null);
+		var newShell = mock(WorkspaceShellSession.class);
+		when(newShell.getWorkspaceToken()).thenReturn("new");
+		provisioning.put("old", oldProvision);
+		serving.put("old", oldServe);
+		shells.put("shell", oldShell);
+		var checked = new CopyOnWriteArrayList<String>();
+		workspaceStatus = query -> {
+			checked.add(query);
+			provisioning.put("new", newProvision);
+			serving.put("old", newServe);
+			shells.put("shell", newShell);
+			return "false";
+		};
+		try {
+			AgentSocket.houseKeeper();
+			assertEquals(List.of("token=old"), checked);
+			assertTrue(oldProvision.isCancelled());
+			assertFalse(provisioning.containsKey("old"));
+			assertSame(newProvision, provisioning.get("new"));
+			assertSame(newServe, serving.get("old"));
+			assertFalse(newProvision.isCancelled());
+			assertFalse(oldServe.isCancelled());
+			assertFalse(newServe.isCancelled());
+			assertSame(newShell, shells.get("shell"));
+			verify(oldShell, never()).exit();
+			verify(newShell, never()).exit();
+		} finally {
+			provisioning.remove("old");
+			provisioning.remove("new");
+			serving.remove("old");
+			shells.remove("shell");
+		}
+	}
+
+	@Test
+	void workspaceHousekeepingKeepsTaskWhenStatusIsInvalid() throws Exception {
+		Map<String, AgentSocket.WorkspaceTask<?>> serving = state("workspaceServeTasks");
+		var task = new AgentSocket.WorkspaceTask<>(serverUrl, () -> null);
+		serving.put("workspace", task);
+		workspaceStatus = query -> "unknown";
+		try {
+			AgentSocket.houseKeeper();
+			assertEquals(List.of("GET /system/~api/worker/workspace-active"), requests);
+			assertSame(task, serving.get("workspace"));
+			assertFalse(task.isCancelled());
+		} finally {
+			serving.remove("workspace");
 		}
 	}
 }

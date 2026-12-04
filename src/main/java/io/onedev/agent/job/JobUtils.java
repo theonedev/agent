@@ -236,7 +236,11 @@ public class JobUtils {
 			Invocation.Builder builder = target.request();
 			try (Response response = builder.get()) {
 				checkStatus(response);
-				return response.readEntity(boolean.class);
+				return switch (response.readEntity(String.class).strip()) {
+					case "true" -> true;
+					case "false" -> false;
+					default -> throw new ExplicitException("Invalid job status response");
+				};
 			}
 		} finally {
 			client.close();

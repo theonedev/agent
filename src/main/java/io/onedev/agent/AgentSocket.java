@@ -164,7 +164,16 @@ public class AgentSocket implements Runnable {
 
 	private static final Logger logger = LoggerFactory.getLogger(AgentSocket.class);
 	
-	record RunningJob(Thread thread, String serverUrl) {
+	static final class RunningJob {
+
+		private final Thread thread;
+
+		private final String serverUrl;
+
+		RunningJob(Thread thread, String serverUrl) {
+			this.thread = thread;
+			this.serverUrl = serverUrl;
+		}
 	}
 
 	static class WorkspaceTask<V> extends AwaitableFutureTask<V> {
@@ -401,7 +410,7 @@ public class AgentSocket implements Runnable {
 					case SANDBOX -> {
 						var sandbox = sandboxJobs.get(jobToken);
 						if (sandbox != null) {
-							jobShellSessions.put(sessionId, new JobShellSession(jobToken, runningJob.serverUrl(), sessionId, session,
+							jobShellSessions.put(sessionId, new JobShellSession(jobToken, runningJob.serverUrl, sessionId, session,
 									sandbox.openShell()));
 						} else {
 							sendOutput(session, new JobShellOutputRequest(sessionId, encodeBase64Error("Sandbox not running")));
@@ -418,7 +427,7 @@ public class AgentSocket implements Runnable {
 							} else {
 								docker.addArgs("sh");
 							}
-							jobShellSessions.put(sessionId, new JobShellSession(jobToken, runningJob.serverUrl(), sessionId, session, docker));
+							jobShellSessions.put(sessionId, new JobShellSession(jobToken, runningJob.serverUrl, sessionId, session, docker));
 						} else {
 							sendOutput(session, new JobShellOutputRequest(sessionId, encodeBase64Error("Container not running")));
 						}
@@ -437,7 +446,7 @@ public class AgentSocket implements Runnable {
 								shell = new Commandline("sh");
 							}
 							shell.workingDir(new File(buildDir, "work"));
-							jobShellSessions.put(sessionId, new JobShellSession(jobToken, runningJob.serverUrl(), sessionId, session, shell));
+							jobShellSessions.put(sessionId, new JobShellSession(jobToken, runningJob.serverUrl, sessionId, session, shell));
 						} else {
 							sendOutput(session, new JobShellOutputRequest(sessionId, encodeBase64Error("Job not running")));
 						}
@@ -574,11 +583,26 @@ public class AgentSocket implements Runnable {
 		}
 	}
 	
-	private static void cancelJob(String jobToken) {
-		// Cancel once: housekeeping or another request must not interrupt final cleanup.
-		var job = jobThreads.remove(jobToken);
+	private static RunningJob registerJob(String token, String serverUrl) {
+		var job = new RunningJob(Thread.currentThread(), serverUrl);
+		jobThreads.put(token, job);
+		return job;
+	}
+
+	private static void cancelJob(String token) {
+		var job = jobThreads.get(token);
 		if (job != null)
-			job.thread().interrupt();
+			cancelJob(token, job);
+	}
+
+	private static void cancelJob(String token, RunningJob job) {
+		jobThreads.computeIfPresent(token, (key, current) -> {
+			if (current != job)
+				return current;
+			// Interrupt before removal so job completion cannot return the thread to the pool first.
+			job.thread.interrupt();
+			return null;
+		});
 	}
 		
 	private void resumeJob(JobResumeData jobResumeData) {
@@ -629,7 +653,7 @@ public class AgentSocket implements Runnable {
 	private boolean executeSandboxJob(SandboxJobData data, TaskLogger jobLogger) {
 		var controller = new SandboxJobController(Agent.sbxPath, data.getSettings());
 		var buildDir = getBuildDir(Agent.getTempDir(), data.getProjectId(), data.getBuildNumber(), data.getSubmitSequence());
-		jobThreads.put(data.getJobToken(), new RunningJob(Thread.currentThread(), data.getServerUrl()));
+		var job = registerJob(data.getJobToken(), data.getServerUrl());
 		sandboxJobs.put(data.getJobToken(), controller);
 		sandboxBuilds.put(buildDir, controller);
 		try {
@@ -637,7 +661,7 @@ public class AgentSocket implements Runnable {
 		} finally {
 			sandboxBuilds.remove(buildDir);
 			sandboxJobs.remove(data.getJobToken());
-			jobThreads.remove(data.getJobToken());
+			jobThreads.remove(data.getJobToken(), job);
 		}
 	}
 
@@ -653,7 +677,7 @@ public class AgentSocket implements Runnable {
 			FileUtils.writeFile(new File(attributesDir, entry.getKey()), 
 					entry.getValue(), UTF_8);
 		}
-		jobThreads.put(jobData.getJobToken(), new RunningJob(Thread.currentThread(), jobData.getServerUrl()));
+		var job = registerJob(jobData.getJobToken(), jobData.getServerUrl());
 		var cacheProvisioners = new ArrayList<CacheProvisioner>();
 		boolean successful = false;
 		boolean initializationCompleted = false;
@@ -783,7 +807,7 @@ public class AgentSocket implements Runnable {
 				}
 			} finally {
 				SecretMasker.pop();
-				jobThreads.remove(jobData.getJobToken());
+				jobThreads.remove(jobData.getJobToken(), job);
 				synchronized (buildDir) {
 					FileUtils.deletePath(buildDir, 5);
 				}
@@ -805,7 +829,7 @@ public class AgentSocket implements Runnable {
 		var dockerSettings = jobData.getSettings();
 		var dockerSock = dockerSettings.getDockerSock();
 
-		jobThreads.put(jobData.getJobToken(), new RunningJob(Thread.currentThread(), jobData.getServerUrl()));
+		var job = registerJob(jobData.getJobToken(), jobData.getServerUrl());
 		var cacheProvisioners = new ArrayList<CacheProvisioner>();
 		boolean successful = false;
 		boolean initializationCompleted = false;
@@ -1028,7 +1052,7 @@ public class AgentSocket implements Runnable {
 						deleteNetwork(newDocker(dockerSock), network, jobLogger);
 				} finally {
 					SecretMasker.pop();
-					jobThreads.remove(jobData.getJobToken());
+					jobThreads.remove(jobData.getJobToken(), job);
 					synchronized (hostBuildDir) {
 						FileUtils.deletePath(hostBuildDir, 5);
 					}
@@ -1038,13 +1062,13 @@ public class AgentSocket implements Runnable {
 	}
 
 	private void testHostExecutor(Session session, TestHostJobData jobData) {
+		var job = registerJob(jobData.getToken(), jobData.getServerUrl());
 		try {
-			jobThreads.put(jobData.getToken(), new RunningJob(Thread.currentThread(), jobData.getServerUrl()));
 			TaskLogger jobLogger = newTaskLogger(session, jobData.getToken());
 			testServerConnection(jobData.getServerUrl(), jobData.getToken(), Agent.sslFactory, jobLogger);
 			testHost(null, jobLogger);
 		} finally {
-			jobThreads.remove(jobData.getToken());
+			jobThreads.remove(jobData.getToken(), job);
 		}
 	}
 
@@ -1075,13 +1099,13 @@ public class AgentSocket implements Runnable {
 		}
 		var dockerSock = jobData.getDockerSock();
 		Commandline docker = newDocker(dockerSock);
+		var job = registerJob(jobData.getToken(), jobData.getServerUrl());
 		try {
-			jobThreads.put(jobData.getToken(), new RunningJob(Thread.currentThread(), jobData.getServerUrl()));
 			TaskLogger jobLogger = newTaskLogger(session, jobData.getToken());
 			testServerConnection(jobData.getServerUrl(), jobData.getToken(), Agent.sslFactory, jobLogger);
 			RuntimeTestUtils.testDocker(docker, jobData, path -> getHostPath(path, dockerSock), jobLogger);
 		} finally {
-			jobThreads.remove(jobData.getToken());
+			jobThreads.remove(jobData.getToken(), job);
 		}
 	}
 
@@ -1126,7 +1150,7 @@ public class AgentSocket implements Runnable {
 				ready.completeExceptionally(e);
 				throw e;
 			} finally {
-				sandboxWorkspaces.remove(data.token());
+				sandboxWorkspaces.remove(data.token(), controller);
 			}
 		}) {
 			@Override
@@ -1239,7 +1263,7 @@ public class AgentSocket implements Runnable {
                     });
                 }
 
-                var serveTask = new WorkspaceTask<Void>(data.getServerUrl(), () -> {
+                var serveTask = newWorkspaceServeTask(token, data.getServerUrl(), () -> {
                     try {
                         workspaceLogger.log("Starting docker container...");
                         callWithRegistryLogins(docker, allRegistryLogins, () -> {
@@ -1285,14 +1309,10 @@ public class AgentSocket implements Runnable {
                         });
                         return null;
                     } finally {
-                        try {
-                            if (SystemUtils.IS_OS_LINUX && !osIds.equals("0:0") && workspaceDir.exists())
-                                changeOwner(newDocker(dockerSock), osIds, workspaceDir, osIds, workspaceLogger);
-                            if (workspaceUploads.contains(token))
-                                upload(workspaceDir, userDataProvisioner, cacheProvisioners, workspaceLogger);
-                        } finally {
-                            workspaceServeTasks.remove(token);
-                        }
+                        if (SystemUtils.IS_OS_LINUX && !osIds.equals("0:0") && workspaceDir.exists())
+                            changeOwner(newDocker(dockerSock), osIds, workspaceDir, osIds, workspaceLogger);
+                        if (workspaceUploads.contains(token))
+                            upload(workspaceDir, userDataProvisioner, cacheProvisioners, workspaceLogger);
                     }
                 });
                 workspaceServeTasks.put(data.getWorkspaceToken(), serveTask);
@@ -1329,7 +1349,7 @@ public class AgentSocket implements Runnable {
 		} catch (InterruptedException | ExecutionException e) {
 			throw new RuntimeException(e);
 		} finally {
-			workspaceProvisionTasks.remove(data.getWorkspaceToken());
+			workspaceProvisionTasks.remove(data.getWorkspaceToken(), provisionTask);
 		}
 	}
 
@@ -1374,19 +1394,15 @@ public class AgentSocket implements Runnable {
 			var scriptConfig = data.getScriptConfig();
 			setupShellProvisioned(scriptConfig, workspaceDir, envVars, workspaceLogger);
 
-			var serveTask = new WorkspaceTask<Void>(data.getServerUrl(), () -> {
+			var serveTask = newWorkspaceServeTask(token, data.getServerUrl(), () -> {
 				try {
 					new CountDownLatch(1).await();
 					return null;
 				} finally {
-					try {
-						teardownShellProvisioned(scriptConfig, workspaceDir, envVars, workspaceLogger);
-						if (workspaceUploads.contains(token)) {
-							for (var cacheProvisioner : cacheProvisioners)
-								cacheProvisioner.upload(workspaceDir, workspaceLogger);
-						}
-					} finally {
-						workspaceServeTasks.remove(token);
+					teardownShellProvisioned(scriptConfig, workspaceDir, envVars, workspaceLogger);
+					if (workspaceUploads.contains(token)) {
+						for (var cacheProvisioner : cacheProvisioners)
+							cacheProvisioner.upload(workspaceDir, workspaceLogger);
 					}
 				}
 			});
@@ -1399,8 +1415,21 @@ public class AgentSocket implements Runnable {
 			Bootstrap.executorService.execute(provisionTask);
 			provisionTask.await();
 		} finally {
-			workspaceProvisionTasks.remove(token);
+			workspaceProvisionTasks.remove(token, provisionTask);
 		}
+	}
+
+	private static WorkspaceTask<Void> newWorkspaceServeTask(String token, String serverUrl, Callable<Void> callable) {
+		return new WorkspaceTask<>(serverUrl, callable) {
+			@Override
+			public void run() {
+				try {
+					super.run();
+				} finally {
+					workspaceServeTasks.remove(token, this);
+				}
+			}
+		};
 	}
 
 	private void awaitWorkspace(String token) {
@@ -1455,63 +1484,50 @@ public class AgentSocket implements Runnable {
 
 	public static void houseKeeper() {
 		try {
+			var provisioning = Map.copyOf(workspaceProvisionTasks);
+			var serving = Map.copyOf(workspaceServeTasks);
+			var workspaceShells = Map.copyOf(workspaceShellSessions);
 			var activeWorkspaces = new HashMap<String, String>();
-			workspaceProvisionTasks.forEach((token, task) -> activeWorkspaces.put(token, task.serverUrl));
-			workspaceServeTasks.forEach((token, task) -> activeWorkspaces.put(token, task.serverUrl));
-			for (var session : workspaceShellSessions.values()) 
-				activeWorkspaces.put(session.getWorkspaceToken(), session.getServerUrl());
+			provisioning.forEach((token, task) -> activeWorkspaces.put(token, task.serverUrl));
+			serving.forEach((token, task) -> activeWorkspaces.put(token, task.serverUrl));
+			for (var shell : workspaceShells.values())
+				activeWorkspaces.put(shell.getWorkspaceToken(), shell.getServerUrl());
 
 			activeWorkspaces.entrySet().removeIf(entry ->
 					!WorkspaceUtils.isWorkspaceActive(entry.getValue(), entry.getKey(), Agent.sslFactory));
 
-			for (var it = workspaceProvisionTasks.entrySet().iterator(); it.hasNext(); ) {
-				var entry = it.next();
-				var workspaceToken = entry.getKey();
-				if (!activeWorkspaces.containsKey(workspaceToken)) {
-					entry.getValue().cancel(true);
-					it.remove();
-				}
-			}
+			provisioning.forEach((token, task) -> {
+				if (!activeWorkspaces.containsKey(token) && workspaceProvisionTasks.remove(token, task))
+					task.cancel(true);
+			});
+			serving.forEach((token, task) -> {
+				if (!activeWorkspaces.containsKey(token) && workspaceServeTasks.remove(token, task))
+					task.cancel(true);
+			});
+			workspaceShells.forEach((id, shell) -> {
+				if (!activeWorkspaces.containsKey(shell.getWorkspaceToken()) && workspaceShellSessions.remove(id, shell))
+					shell.exit();
+			});
 
-			for (var it = workspaceServeTasks.entrySet().iterator(); it.hasNext(); ) {
-				var entry = it.next();
-				var workspaceToken = entry.getKey();
-				if (!activeWorkspaces.containsKey(workspaceToken)) {
-					entry.getValue().cancel(true);
-					it.remove();
-				}
-			}
+			var jobs = Map.copyOf(jobThreads);
+			var jobShells = Map.copyOf(jobShellSessions);
+			var activeJobs = new HashMap<String, String>();
+			jobs.forEach((token, job) -> activeJobs.put(token, job.serverUrl));
+			for (var shell : jobShells.values())
+				activeJobs.putIfAbsent(shell.getJobToken(), shell.getServerUrl());
 
-			for (var it = workspaceShellSessions.entrySet().iterator(); it.hasNext(); ) {
-				var entry = it.next();
-				var session = entry.getValue();
-				if (!activeWorkspaces.containsKey(session.getWorkspaceToken())) {
-					entry.getValue().exit();
-					it.remove();
-				}
-			}
-
-			var runningJobs = new HashMap<String, String>();
-			jobThreads.forEach((token, job) -> runningJobs.put(token, job.serverUrl()));
-			for (var session : jobShellSessions.values()) 
-				runningJobs.put(session.getJobToken(), session.getServerUrl());
-
-			runningJobs.entrySet().removeIf(entry ->
+			// Finish the status checks before cancelling anything. A failed request aborts this pass.
+			activeJobs.entrySet().removeIf(entry ->
 					!JobUtils.isJobRunning(entry.getValue(), entry.getKey(), Agent.sslFactory));
 
-			for (var jobToken: jobThreads.keySet()) {
-				if (!runningJobs.containsKey(jobToken))
-					cancelJob(jobToken);
-			}
-
-			for (var it = jobShellSessions.entrySet().iterator(); it.hasNext(); ) {
-				var entry = it.next();
-				var session = entry.getValue();
-				if (!runningJobs.containsKey(session.getJobToken())) {
-					entry.getValue().exit();
-					it.remove();
-				}
-			}
+			jobs.forEach((token, job) -> {
+				if (!activeJobs.containsKey(token))
+					cancelJob(token, job);
+			});
+			jobShells.forEach((id, shell) -> {
+				if (!activeJobs.containsKey(shell.getJobToken()) && jobShellSessions.remove(id, shell))
+					shell.exit();
+			});
 		} catch (Throwable t) {
 			logger.warn("Error running house keeping", t);
 		}
@@ -1589,13 +1605,13 @@ public class AgentSocket implements Runnable {
 				testDockerWorkspace(session, testDockerWorkspaceData);
 				return true;
 			} else if (request instanceof TestSandboxWorkspaceData sandboxTest) {
-				jobThreads.put(sandboxTest.getToken(), new RunningJob(Thread.currentThread(), sandboxTest.getServerUrl()));
+				var job = registerJob(sandboxTest.getToken(), sandboxTest.getServerUrl());
 				try {
 					SandboxWorkspaceController.testSandbox(Agent.sbxPath, sandboxTest.getSettings(), Agent.getTrustCertsDir(),
 							newTaskLogger(session, sandboxTest.getToken()));
 					return true;
 				} finally {
-					jobThreads.remove(sandboxTest.getToken());
+					jobThreads.remove(sandboxTest.getToken(), job);
 				}
 			} else if (request instanceof TestHostWorkspaceData testHostWorkspaceData) {
 				testHostWorkspace(session, testHostWorkspaceData);
@@ -1603,13 +1619,13 @@ public class AgentSocket implements Runnable {
 			} else if (request instanceof SandboxJobData sandboxJobData) {
 				return executeSandboxJob(sandboxJobData, newTaskLogger(session, sandboxJobData.getJobToken()));
 			} else if (request instanceof TestSandboxJobData testSandboxJobData) {
-				jobThreads.put(testSandboxJobData.getToken(), new RunningJob(Thread.currentThread(), testSandboxJobData.getServerUrl()));
+				var job = registerJob(testSandboxJobData.getToken(), testSandboxJobData.getServerUrl());
 				try {
 					new SandboxJobController(Agent.sbxPath, testSandboxJobData.getSettings()).testSandbox(testSandboxJobData.getImage(), Agent.getTrustCertsDir(),
 							newTaskLogger(session, testSandboxJobData.getToken()));
 					return true;
 				} finally {
-					jobThreads.remove(testSandboxJobData.getToken());
+					jobThreads.remove(testSandboxJobData.getToken(), job);
 				}
 			} else if (request instanceof HostJobData hostJobData) {
 				var jobLogger = newTaskLogger(session, hostJobData.getJobToken());
