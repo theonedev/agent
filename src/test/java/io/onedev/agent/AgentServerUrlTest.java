@@ -26,8 +26,16 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import org.slf4j.Marker;
 
 import com.sun.net.httpserver.HttpServer;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.turbo.TurboFilter;
+import ch.qos.logback.core.spi.FilterReply;
 
 import io.onedev.agent.job.DockerJobData;
 import io.onedev.agent.job.HostJobData;
@@ -41,6 +49,7 @@ import io.onedev.agent.workspace.ProvisionHostWorkspaceData;
 import io.onedev.agent.workspace.TestDockerWorkspaceData;
 import io.onedev.agent.workspace.TestHostWorkspaceData;
 import io.onedev.commons.bootstrap.SecretMasker;
+import io.onedev.commons.utils.ExplicitException;
 import io.onedev.commons.utils.TaskLogger;
 import io.onedev.k8shelper.Action;
 import io.onedev.k8shelper.CacheAvailability;
@@ -370,12 +379,30 @@ class AgentServerUrlTest {
 		var task = new AgentSocket.WorkspaceTask<>(serverUrl, () -> null);
 		serving.put("workspace", task);
 		workspaceStatus = query -> "unknown";
+		var testThread = Thread.currentThread();
+		var context = (LoggerContext) LoggerFactory.getILoggerFactory();
+		var filter = new TurboFilter() {
+			@Override
+			public FilterReply decide(Marker marker, Logger logger, Level level, String message,
+					Object[] arguments, Throwable throwable) {
+				if (Thread.currentThread() == testThread && logger.getName().equals(AgentSocket.class.getName())
+						&& level == Level.WARN && "Error running house keeping".equals(message)
+						&& throwable instanceof ExplicitException
+						&& "Invalid workspace status response".equals(throwable.getMessage()))
+					return FilterReply.DENY;
+				return FilterReply.NEUTRAL;
+			}
+		};
+		filter.start();
+		context.addTurboFilter(filter);
 		try {
 			AgentSocket.houseKeeper();
 			assertEquals(List.of("GET /system/~api/worker/workspace-active"), requests);
 			assertSame(task, serving.get("workspace"));
 			assertFalse(task.isCancelled());
 		} finally {
+			context.getTurboFilterList().remove(filter);
+			filter.stop();
 			serving.remove("workspace");
 		}
 	}
