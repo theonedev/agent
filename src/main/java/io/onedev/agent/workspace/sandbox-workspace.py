@@ -208,17 +208,21 @@ class WorkspaceRunner(SandboxRuntime):
         self.test_runtime(workspace=True)
         log("Sandbox workspace runtime is ready")
 
-    def open_shell(self, shell_id, executable):
+    def open_shell(self, tmux_args):
         os.chdir(self.work)
-        os.execvpe("tmux", ["tmux", "-L", "onedev-" + shell_id, "new-session", executable], self.env)
+        os.execvpe("tmux", ["tmux", *tmux_args], self.env)
 
 
 def main(args):
     try:
         root = Path(args[0])
-        workspace = WorkspaceRunner(root, json.loads((root / "workspace.json").read_text()))
+        config = json.loads((root / "workspace.json").read_text())
+        if args[1:2] == ["--tmux"]:
+            # The control client needs the same PATH and socket location as the terminal.
+            os.execvpe("tmux", ["tmux", *args[2:]], dict(os.environ, **config.get("env", {})))
+        workspace = WorkspaceRunner(root, config)
         if len(args) > 1 and args[1] == "--shell":
-            workspace.open_shell(args[2], args[3])
+            workspace.open_shell(args[2:])
         elif len(args) > 1 and args[1] == "--test":
             workspace.test()
         else:

@@ -1,5 +1,6 @@
 package io.onedev.agent.workspace;
 
+import java.util.List;
 import java.util.Map;
 
 import org.jspecify.annotations.Nullable;
@@ -17,8 +18,8 @@ public class ShellProvisionedShellOpenData extends WorkspaceShellOpenData {
 	public ShellProvisionedShellOpenData(String token, String shellId, 
 				Long projectId, Long workspaceNumber, String provisionerName, 
 				String shellExecutable, @Nullable String tmuxExecutable,
-				Map<String, String> envVars, String serverUrl) {
-		super(token, shellId, projectId, workspaceNumber, shellExecutable);
+				Map<String, String> envVars, String serverUrl, List<String> shellArgs) {
+		super(token, shellId, projectId, workspaceNumber, shellExecutable, shellArgs);
 		this.tmuxExecutable = tmuxExecutable;
 		this.envVars = envVars;
 		this.serverUrl = serverUrl;

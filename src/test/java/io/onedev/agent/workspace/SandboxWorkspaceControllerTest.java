@@ -117,7 +117,7 @@ class SandboxWorkspaceControllerTest {
 			assertEquals("agent-host", provisioned.getPortHost());
 			assertEquals("git-result", new String(controller.executeGit(new String[] {"status"}).getStdout(), UTF_8));
 			assertNotNull(controller.readFile("file with spaces;$(touch injected)"));
-			var shell = controller.openShell("shell", "sh");
+			var shell = controller.openShell("shell", "sh", List.of());
 			assertEquals(temp.resolve("sbx").toString(), shell.executable());
 			assertTrue(shell.args().contains("--shell"));
 			assertFalse(shell.args().contains("--user"));

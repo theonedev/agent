@@ -2,6 +2,9 @@ package io.onedev.agent.shell;
 
 import static io.onedev.agent.MessageTypes.WORKSPACE_SHELL_EXIT;
 
+import java.util.List;
+import java.util.function.Supplier;
+
 import org.eclipse.jetty.websocket.api.Session;
 import org.jspecify.annotations.Nullable;
 
@@ -14,15 +17,18 @@ public class WorkspaceShellSession extends ShellSession {
 
 	private final String serverUrl;
 	
-	public WorkspaceShellSession(String workspaceToken, String serverUrl, String sessionId, Session agentSession, Commandline cmdline) {
-		this(workspaceToken, serverUrl, sessionId, agentSession, cmdline, null);
-	}
+	private final Supplier<Commandline> tmux;
 
-	public WorkspaceShellSession(String workspaceToken, String serverUrl, String sessionId, Session agentSession, Commandline cmdline,
-			@Nullable Runnable onTerminate) {
+	public WorkspaceShellSession(String workspaceToken, String serverUrl, String sessionId, Session agentSession,
+			Commandline cmdline, Supplier<Commandline> tmux, @Nullable Runnable onTerminate) {
 		super(sessionId, agentSession, WORKSPACE_SHELL_EXIT, cmdline, onTerminate);
 		this.workspaceToken = workspaceToken;
 		this.serverUrl = serverUrl;
+		this.tmux = tmux;
+	}
+
+	public String executeTmux(List<String> args) {
+		return tmux.get().addArgs("-L", "onedev-" + sessionId).addArgs(args).executeAndGetOutput();
 	}
 	
 	@Override

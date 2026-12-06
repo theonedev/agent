@@ -125,6 +125,7 @@ import io.onedev.agent.workspace.WorkspaceFileDataRequest;
 import io.onedev.agent.workspace.WorkspaceGitCommandRequest;
 import io.onedev.agent.workspace.WorkspaceProvisioned;
 import io.onedev.agent.workspace.WorkspaceShellOpenData;
+import io.onedev.agent.workspace.WorkspaceTmuxRequest;
 import io.onedev.agent.workspace.WorkspaceUtils;
 import io.onedev.commons.bootstrap.Bootstrap;
 import io.onedev.commons.bootstrap.SecretMasker;
@@ -485,8 +486,8 @@ public class AgentSocket implements Runnable {
 						if (sandbox == null)
 							throw new ExplicitException("Sandbox workspace not running");
 						workspaceShellSessions.put(shellId, new WorkspaceShellSession(token, workspaceTask.serverUrl, shellId, session,
-								sandbox.openShell(shellId, shellOpenData.getShellExecutable()),
-								() -> sandbox.closeShell(shellId)));
+								sandbox.openShell(shellId, shellOpenData.getShellExecutable(), shellOpenData.getShellArgs()),
+								sandbox::newWorkspaceTmux, () -> sandbox.closeShell(shellId)));
 					} else if (shellOpenData instanceof DockerProvisionedShellOpenData dockerProvisionedShellOpenData) {
 						var containerName = getWorkspaceContainerName(
 								dockerProvisionedShellOpenData.getProvisionerName(),
@@ -497,32 +498,28 @@ public class AgentSocket implements Runnable {
 						var tmuxSocket = "onedev-" + shellId;
 						docker.addArgs("exec", "-it", "--detach-keys=ctrl-z,z", "-w",
 								WORKSPACE_PATH + "/work", containerName,
-								"tmux", "-L", tmuxSocket, "new-session", shellExecutable);
+								"tmux");
+						docker.addArgs(WorkspaceUtils.buildTmuxSessionArgs(shellId, shellExecutable, shellOpenData.getShellArgs(), Map.of()));
 						var token = shellOpenData.getToken();
-						workspaceShellSessions.put(shellId, new WorkspaceShellSession(token, workspaceTask.serverUrl, shellId, session, docker, () ->
-								WorkspaceUtils.killTmuxServer(docker, containerName, tmuxSocket)));
+						workspaceShellSessions.put(shellId, new WorkspaceShellSession(token, workspaceTask.serverUrl, shellId, session, docker,
+								() -> newDocker(dockerProvisionedShellOpenData.getDockerSock()).addArgs("exec", containerName, "tmux"),
+								() -> WorkspaceUtils.killTmuxServer(docker, containerName, tmuxSocket)));
 					} else {
 						var shellProvisionedShellOpenData = (ShellProvisionedShellOpenData) shellOpenData;
 						var tmuxExecutable = shellProvisionedShellOpenData.getTmuxExecutable();
-						if (tmuxExecutable == null)
-							tmuxExecutable = "tmux";
 						var workspaceDir = getWorkspaceDir(shellOpenData.getProjectId(), shellOpenData.getWorkspaceNumber());
 						var envVars = buildShellProvisionedEnvVars(
 								workspaceDir,
 								shellProvisionedShellOpenData.getEnvVars(),
 								shellProvisionedShellOpenData.getServerUrl(),
 								shellOpenData.getToken());
-						// Use a dedicated tmux server (unique socket) per shell so that tearing down one
-						// shell can never kill the tmux server shared by other shells/workspaces on this agent
-						var tmuxSocket = "onedev-" + shellId;
-						var tmux = new Commandline(tmuxExecutable);
-						tmux.addArgs("-L", tmuxSocket, "new-session");
-						for (var envVar : envVars.entrySet())
-							tmux.addArgs("-e", envVar.getKey() + "=" + envVar.getValue());
-						tmux.addArgs(shellOpenData.getShellExecutable())
+						var tmux = WorkspaceUtils.newHostTmux(tmuxExecutable, envVars);
+						tmux.addArgs(WorkspaceUtils.buildTmuxSessionArgs(shellId, shellOpenData.getShellExecutable(),
+								shellOpenData.getShellArgs(), envVars))
 								.workingDir(new File(workspaceDir, "work"));
 						var token = shellOpenData.getToken();
-						workspaceShellSessions.put(shellId, new WorkspaceShellSession(token, workspaceTask.serverUrl, shellId, session, tmux, null));
+						workspaceShellSessions.put(shellId, new WorkspaceShellSession(token, workspaceTask.serverUrl, shellId, session, tmux,
+								() -> WorkspaceUtils.newHostTmux(tmuxExecutable, envVars), null));
 					}
 					break;
 				case WORKSPACE_SHELL_TERMINATE:
@@ -1653,6 +1650,11 @@ public class AgentSocket implements Runnable {
 					workspaceUploads.remove(token);
 				}
 				return null;
+			} else if (request instanceof WorkspaceTmuxRequest tmuxRequest) {
+				var shell = workspaceShellSessions.get(tmuxRequest.shellId());
+				if (shell == null)
+					throw new ExplicitException("Workspace terminal is closed");
+				return shell.executeTmux(tmuxRequest.args());
 			} else if (request instanceof WorkspaceGitCommandRequest gitRequest) {
 				return executeWorkspaceGit(gitRequest);
 			} else if (request instanceof WorkspaceFileDataRequest fileDataRequest) {

@@ -237,10 +237,16 @@ public class SandboxWorkspaceController {
 		return new FileData(path, stdout.toByteArray(), stdout.size());
 	}
 
-	public Commandline openShell(String shellId, String shellExecutable) {
+	public Commandline newWorkspaceTmux() {
+		checkReady();
+		return buildRunnerCommand("--tmux");
+	}
+
+	public Commandline openShell(String shellId, String shellExecutable, List<String> shellArgs) {
 		checkReady();
 		return buildSbxCommand("exec", "-it", data.sandboxName(), "python3",
-				WORKSPACE_PATH + "/sandbox-workspace.py", WORKSPACE_PATH, "--shell", shellId, shellExecutable);
+				WORKSPACE_PATH + "/sandbox-workspace.py", WORKSPACE_PATH, "--shell")
+				.addArgs(WorkspaceUtils.buildTmuxSessionArgs(shellId, shellExecutable, shellArgs, Map.of()));
 	}
 
 	private void checkReady() {

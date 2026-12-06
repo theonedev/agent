@@ -13,10 +13,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 
@@ -42,6 +44,8 @@ import jakarta.ws.rs.core.Response;
 import nl.altindag.ssl.SSLFactory;
 
 public class WorkspaceUtils {
+
+	public static final String TASK_PANE_OPTION = "@onedev-task-pane";
 
 	private static final Logger logger = LoggerFactory.getLogger(WorkspaceUtils.class);
 
@@ -272,6 +276,36 @@ public class WorkspaceUtils {
 		userDataProvisioner.upload(workspaceDir, logger);		
 		for (var cacheProvisioner : cacheProvisioners) 
 			cacheProvisioner.upload(workspaceDir, logger);
+	}
+
+	public static List<String> buildTmuxSessionArgs(String shellId, String shellExecutable,
+													List<String> shellArgs, Map<String, String> envVars) {
+		// Each OneDev terminal has a dedicated tmux server and socket.
+		var args = new ArrayList<>(List.of("-L", "onedev-" + shellId));
+		if (!shellArgs.isEmpty()) {
+			// Set retention before starting even an immediately exiting task.
+			args.addAll(List.of("set-option", "-g", "remain-on-exit", "on", ";",
+					"new-session", "-d", "-n", "Task"));
+		} else {
+			args.add("new-session");
+		}
+		for (var envVar : envVars.entrySet())
+			args.addAll(List.of("-e", envVar.getKey() + "=" + envVar.getValue()));
+		args.add(shellExecutable);
+		args.addAll(shellArgs);
+		if (!shellArgs.isEmpty()) {
+			// Save the pane ID before attaching, where the user can change the active pane.
+			args.addAll(List.of(";", "set-option", "-gF", TASK_PANE_OPTION, "#{pane_id}", ";", "attach-session"));
+		}
+		return args;
+	}
+
+	/** Use the configured PATH for both the terminal and its control command. */
+	public static Commandline newHostTmux(@Nullable String executable, Map<String, String> workspaceEnv) {
+		var tmux = new Commandline(Objects.requireNonNullElse(executable, "tmux"));
+		if (workspaceEnv.containsKey("PATH"))
+			tmux.envs().put("PATH", workspaceEnv.get("PATH"));
+		return tmux;
 	}
 
 	public static void killTmuxServer(Commandline docker, String containerName, String tmuxSocket) {

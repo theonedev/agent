@@ -1,6 +1,7 @@
 package io.onedev.agent.workspace;
 
 import java.io.Serializable;
+import java.util.List;
 
 public abstract class WorkspaceShellOpenData implements Serializable {
 
@@ -16,13 +17,16 @@ public abstract class WorkspaceShellOpenData implements Serializable {
 
 	private final String shellExecutable;
 
+	private final List<String> shellArgs;
+
 	public WorkspaceShellOpenData(String token, String shellId, 
-				Long projectId, Long workspaceNumber, String shellExecutable) {
+				Long projectId, Long workspaceNumber, String shellExecutable, List<String> shellArgs) {
 		this.token = token;
 		this.shellId = shellId;
 		this.projectId = projectId;
 		this.workspaceNumber = workspaceNumber;
 		this.shellExecutable = shellExecutable;
+		this.shellArgs = List.copyOf(shellArgs);
 	}
 
 	public String getToken() {
@@ -43,6 +47,10 @@ public abstract class WorkspaceShellOpenData implements Serializable {
 
 	public String getShellExecutable() {
 		return shellExecutable;
+	}
+
+	public List<String> getShellArgs() {
+		return shellArgs;
 	}
 
 }
