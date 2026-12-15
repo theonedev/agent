@@ -371,7 +371,7 @@ class SandboxJobControllerTest {
 				new CommandFacade("alpine", "123:456", logins, Map.of("ENV", "value"), true, "echo test"),
 				new RunContainerFacade("tool", "0:0", "--arg 'a b'", Map.of(), "/work",
 						List.of(new VolumeMountFacade(".", "/input", true), new VolumeMountFacade(".", "/output", false)), logins, false),
-				new BuildImageFacade("context", "Dockerfile.other", new BuildImageFacade.RegistryOutput("image:tag"), logins, "linux/arm64", "--secret id=test,src=/tmp/secret"),
+				new BuildImageFacade("context", "Dockerfile.other", new BuildImageFacade.RegistryOutput("image:tag", true), logins, "linux/arm64", "--secret id=test,src=/tmp/secret"),
 				new BuildImageFacade(null, null, new BuildImageFacade.OCIOutput("image-layout"), List.of(), null, null),
 				new RunImagetoolsFacade("create -f /tmp/manifest.json", logins),
 				new PruneBuilderCacheFacade("--filter 'until=24h'"));
@@ -393,8 +393,12 @@ class SandboxJobControllerTest {
 		assertEquals("--arg 'a b'", manifest.get(1).get("args").asText());
 		assertEquals("build-image", manifest.get(2).get("type").asText());
 		assertEquals("image:tag", manifest.get(2).get("tags").asText());
+		assertEquals(mapper.valueToTree(List.of("--output", "type=image,push=true,registry.insecure=true")),
+				manifest.get(2).get("pushOptions"));
+		assertEquals("user", manifest.get(2).get("registryLogins").get(0).get("userName").asText());
 		assertEquals("linux/arm64", manifest.get(2).get("platforms").asText());
 		assertEquals("image-layout", manifest.get(3).get("destPath").asText());
+		assertFalse(manifest.get(3).has("pushOptions"));
 		assertEquals("imagetools", manifest.get(4).get("type").asText());
 		assertEquals("create -f /tmp/manifest.json", manifest.get(4).get("arguments").asText());
 		assertEquals("prune-builder-cache", manifest.get(5).get("type").asText());

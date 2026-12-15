@@ -327,7 +327,7 @@ class JobRunner(SandboxRuntime):
             if step.get("dockerfile"):
                 args.extend(["-f", self.replace(step["dockerfile"])])
             if "tags" in step:
-                args.append("--push")
+                args.extend(step["pushOptions"])
                 for tag in shlex.split(self.replace(step["tags"])):
                     args.extend(["-t", tag])
             else:

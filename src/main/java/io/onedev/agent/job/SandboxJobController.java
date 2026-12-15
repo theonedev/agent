@@ -282,9 +282,10 @@ public class SandboxJobController {
 				node.put("platforms", image.getPlatforms());
 				node.put("moreOptions", image.getMoreOptions());
 				node.put("registryLogins", image.getRegistryLogins());
-				if (image.getOutput() instanceof BuildImageFacade.RegistryOutput registry)
+				if (image.getOutput() instanceof BuildImageFacade.RegistryOutput registry) {
 					node.put("tags", registry.getTags());
-				else if (image.getOutput() instanceof BuildImageFacade.OCIOutput oci)
+					node.put("pushOptions", registry.getPushOptions());
+				} else if (image.getOutput() instanceof BuildImageFacade.OCIOutput oci)
 					node.put("destPath", oci.getDestPath());
 				else
 					throw new ExplicitException("Unsupported image build output: " + image.getOutput().getClass().getSimpleName());

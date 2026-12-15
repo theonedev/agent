@@ -635,7 +635,7 @@ class SandboxJobTest(unittest.TestCase):
         self.runner.privileges.owner = [1000, 1000]
         step = dict(buildPath='context', dockerfile='Dockerfile.custom', platforms='linux/amd64,linux/arm64',
                     moreOptions='--secret id=key,src=/tmp/key --metadata-file /tmp/metadata --cache-to type=local,dest=/tmp/cache',
-                    tags='registry/image:<&onedev#attributes/os#onedev&> registry/image:latest')
+                    tags='registry/image:<&onedev#attributes/os#onedev&> registry/image:latest', pushOptions=['--push'])
         with patch.object(runner.os, 'geteuid', return_value=1000), \
                 patch.object(self.runner.privileges, 'call_as_root', side_effect=AssertionError('unexpected sudo')), \
                 patch.object(self.runner.privileges, 'change_owner', side_effect=AssertionError('unexpected ownership pass')), \
@@ -653,6 +653,10 @@ class SandboxJobTest(unittest.TestCase):
             self.assertEqual(build[build.index('--platform') + 1], 'linux/amd64,linux/arm64')
             self.assertEqual(build[-2:], ['--', 'context'])
             buildx_config = docker.call_args.args[1]['BUILDX_CONFIG']
+            step['pushOptions'] = ['--output', 'type=image,push=true,registry.insecure=true']
+            self.assertTrue(self.runner.build_image(step))
+            push = build.index('--push')
+            self.assertEqual(docker.call_args.args[0], build[:push] + step['pushOptions'] + build[push + 1:])
             docker.reset_mock()
             self.assertTrue(self.runner.build_image({'destPath': 'oci,layout'}))
             docker.assert_called_once()
