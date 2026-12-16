@@ -3,8 +3,10 @@ package io.onedev.agent;
 import static io.onedev.agent.AgentUtils.callWithRegistryLogins;
 import static io.onedev.agent.AgentUtils.newInfoLogger;
 import static io.onedev.agent.AgentUtils.newWarningLogger;
-import static io.onedev.k8shelper.KubernetesHelper.buildRestClient;
-import static io.onedev.k8shelper.KubernetesHelper.checkStatus;
+import static io.onedev.k8shelper.KubernetesHelper.WORKER_USER_AGENT;
+import static io.onedev.k8shelper.KubernetesHelper.buildWorkerClient;
+import static io.onedev.k8shelper.KubernetesHelper.checkWorkerStatus;
+import static io.onedev.k8shelper.KubernetesHelper.workerRequestFailed;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import java.io.ByteArrayInputStream;
@@ -21,6 +23,7 @@ import org.apache.commons.lang3.SystemUtils;
 import org.jspecify.annotations.Nullable;
 
 import io.onedev.agent.workspace.TestDockerWorkspaceData;
+import io.onedev.commons.bootstrap.SecretMasker;
 import io.onedev.commons.utils.ExplicitException;
 import io.onedev.commons.utils.FileUtils;
 import io.onedev.commons.utils.StringUtils;
@@ -44,12 +47,12 @@ public final class RuntimeTestUtils {
 	public static void testServerConnection(String serverUrl, String token,
 			@Nullable SSLFactory sslFactory, TaskLogger logger) {
 		logger.log(String.format("Connecting to server '%s' from agent host...", serverUrl));
-		try (var client = buildRestClient(sslFactory)) {
+		try (var client = buildWorkerClient(sslFactory)) {
 			var target = client.target(serverUrl)
 					.path("~api/worker/test")
 					.queryParam("token", token);
 			try (var response = target.request().get()) {
-				checkStatus(response);
+				checkWorkerStatus("GET", target, response, token);
 			}
 		}
 	}
@@ -134,19 +137,29 @@ public final class RuntimeTestUtils {
 				docker.addArgs("-i");
 			}
 			docker.addArgs("--entrypoint", "curl", "curlimages/curl:8.23.0",
-					"--fail", "--silent", "--show-error", "--location",
+					"--user-agent", WORKER_USER_AGENT, "--silent", "--show-error", "--location",
 					"--connect-timeout", "30", "--max-time", "60",
-					"--output", "/dev/null", "--write-out", "%{http_code}");
+					"--output", "/dev/null", "--write-out", "%{http_code}\\n%header{server}\\n%header{cf-ray}");
 			if (trustCerts != null)
 				docker.addArgs("--cacert", "/dev/stdin");
 			var url = UriBuilder.fromUri(serverUrl).path("~api/worker/test")
 					.queryParam("token", token).build();
 			docker.addArgs(url.toString());
 			var output = new ByteArrayOutputStream();
-			docker.execute(output, newWarningLogger(logger), trustCerts).checkReturnCode();
-			var status = output.toString(UTF_8).trim();
-			if (!status.equals("200") && !status.equals("204"))
-				throw new ExplicitException("Http request failed with status " + status);
+			var errors = new ByteArrayOutputStream();
+			SecretMasker.push(SecretMasker.create(List.of(token), "***"));
+			try {
+				var result = docker.execute(output, errors, trustCerts);
+				if (result.getReturnCode() != 0)
+					throw new ExplicitException("Docker connectivity test failed (exit code " + result.getReturnCode()
+							+ "): " + errors.toString(UTF_8).strip().replace(token, "***"));
+			} finally {
+				SecretMasker.pop();
+			}
+			var fields = output.toString(UTF_8).split("\n", -1);
+			var status = Integer.parseInt(fields[0]);
+			if (status != 200 && status != 204)
+				throw workerRequestFailed("GET", url.getRawPath(), status, fields[1], fields[2], null, token);
 			logger.log("Successfully connected to server from Docker container");
 			return null;
 		});

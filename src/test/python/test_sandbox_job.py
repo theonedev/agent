@@ -158,8 +158,12 @@ class SandboxJobTest(unittest.TestCase):
     def test_executor_test_fails_when_server_rejects_request(self):
         self.job['test'] = True
         self.worker.test_failure = True
-        with self.assertRaisesRegex(RuntimeError, r'Server request test failed \(HTTP 503\)'):
+        with self.assertRaisesRegex(RuntimeError, r'GET /~api/worker/test failed \(HTTP 403\)') as failure:
             self.run_job([])
+        message = str(failure.exception)
+        self.assertIn('CF-Ray: example-ray', message)
+        self.assertNotIn('job-secret', message)
+        self.assertNotIn('<html>', message)
 
     def test_executor_test_fails_when_server_is_unreachable(self):
         self.job['test'] = True

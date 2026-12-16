@@ -24,6 +24,7 @@ from sandbox_files import cache_paths, pack, paths_changed, safe_path, selected_
 
 
 PLACEHOLDER = re.compile(r"<&onedev#(.*?)#onedev&>")
+MAX_ERROR_BYTES = 2048
 
 
 def log(message):
@@ -52,9 +53,24 @@ def read_int(stream):
 
 
 class ServerRequestError(RuntimeError):
-    def __init__(self, endpoint, status):
-        super().__init__("Server request %s failed (HTTP %s)" % (endpoint, status))
-        self.status = status
+    def __init__(self, request, error, token, access_token):
+        # Only report the path. The query contains the job or workspace token.
+        path = urllib.parse.urlsplit(request.full_url).path
+        message = "%s %s failed (HTTP %s)" % (request.get_method(), path, error.code)
+        for name in ("Server", "CF-Ray"):
+            if error.headers.get(name):
+                message += "\n%s: %s" % (name, error.headers[name])
+        if error.headers.get("Content-Type", "").partition(";")[0].strip().lower() == "text/plain":
+            body = error.read(MAX_ERROR_BYTES + 1)
+            if len(body) <= MAX_ERROR_BYTES and body.strip():
+                message += "\n" + body.decode("utf-8", errors="replace").strip()
+        if error.code == 403:
+            message += "\nCheck reverse proxy and web application firewall rules for this path."
+        for secret in (token, access_token):
+            if secret:
+                message = message.replace(secret, "***")
+        super().__init__(message)
+        self.status = error.code
 
 
 class ProvisionedCache:
@@ -122,7 +138,7 @@ class SandboxRuntime:
         params = {k: v for k, v in (params or {}).items() if v is not None}
         params["token"] = self.config["token"]
         url = self.config["serverUrl"].rstrip("/") + "/~api/worker/" + endpoint
-        headers = {"Content-Type": "application/octet-stream"}
+        headers = {"Content-Type": "application/octet-stream", "User-Agent": "OneDev-Worker/1.0"}
         if access_token:
             headers["OneDevAuthorization"] = "Bearer " + access_token
         if data is not None:
@@ -132,10 +148,8 @@ class SandboxRuntime:
         try:
             return urllib.request.urlopen(req, context=self.ssl)
         except urllib.error.HTTPError as error:
-            # Do not print URLs containing the session token.
-            code = error.code
-            error.close()
-            raise ServerRequestError(endpoint, code) from None
+            with error:
+                raise ServerRequestError(req, error, self.config["token"], access_token) from None
         except urllib.error.URLError as error:
             raise RuntimeError("Unable to reach OneDev from sandbox: " + str(error.reason)) from None
 

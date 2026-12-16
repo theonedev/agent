@@ -45,6 +45,7 @@ class JobWorker(BaseHTTPRequestHandler):
     def record(self):
         parsed = urlsplit(self.path)
         params = parse_qs(parsed.query)
+        assert self.headers.get_all('User-Agent') == ['OneDev-Worker/1.0']
         assert params['token'] == ['job-secret']
         self.server.requests.append((self.command, parsed.path, params))
         return parsed.path, params
@@ -61,7 +62,11 @@ class JobWorker(BaseHTTPRequestHandler):
             self.reply(archive({'dependency.txt': b'dependency'}))
         elif path.endswith('/test'):
             if getattr(self.server, 'test_failure', False):
-                self.send_error(503)
+                self.send_response(403)
+                self.send_header('CF-Ray', 'example-ray')
+                self.send_header('Content-Type', 'text/html')
+                self.end_headers()
+                self.wfile.write(('<html>' + self.path + '</html>').encode())
             else:
                 self.reply()
         elif path.endswith('/job-cache'):

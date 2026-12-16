@@ -340,6 +340,7 @@ public class Agent {
 			client.setMaxBinaryMessageSize(MAX_MESSAGE_BYTES);
 			
 			ClientUpgradeRequest request = new ClientUpgradeRequest(new URI(websocketUrl));
+			request.setHeader(HttpHeaders.USER_AGENT, KubernetesHelper.WORKER_USER_AGENT);
 			request.setHeader(HttpHeaders.AUTHORIZATION, KubernetesHelper.BEARER + " " + token);
 			
 			boolean websocketConnectionAttempted = false;

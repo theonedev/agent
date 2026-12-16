@@ -3,8 +3,8 @@ package io.onedev.agent.workspace;
 import static io.onedev.agent.AgentUtils.newErrorLogger;
 import static io.onedev.agent.AgentUtils.newInfoLogger;
 import static io.onedev.agent.AgentUtils.newWarningLogger;
-import static io.onedev.k8shelper.KubernetesHelper.buildRestClient;
-import static io.onedev.k8shelper.KubernetesHelper.checkStatus;
+import static io.onedev.k8shelper.KubernetesHelper.buildWorkerClient;
+import static io.onedev.k8shelper.KubernetesHelper.checkWorkerStatus;
 import static io.onedev.k8shelper.WorkspaceHelper.SETUP_SCRIPT_NAME;
 import static io.onedev.k8shelper.WorkspaceHelper.TEARDOWN_SCRIPT_NAME;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -153,14 +153,14 @@ public class WorkspaceUtils {
 	}
 
 	public static boolean isWorkspaceActive(String serverUrl, String token, @Nullable SSLFactory sslFactory) {
-		Client client = buildRestClient(sslFactory);
+		Client client = buildWorkerClient(sslFactory);
 		try {
 			WebTarget target = client.target(serverUrl)
 					.path("~api/worker/workspace-active")
 					.queryParam("token", token);
 			Invocation.Builder builder = target.request();
 			try (Response response = builder.get()) {
-				checkStatus(response);
+				checkWorkerStatus("GET", target, response, token);
 				return switch (response.readEntity(String.class).strip()) {
 					case "true" -> true;
 					case "false" -> false;

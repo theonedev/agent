@@ -9,8 +9,8 @@ import static io.onedev.k8shelper.JobHelper.buildStepEndMessage;
 import static io.onedev.k8shelper.JobHelper.buildStepStartMessage;
 import static io.onedev.k8shelper.JobHelper.stringifyStepPosition;
 import static io.onedev.k8shelper.KubernetesHelper.GIT_TRUST_ALL_DIRS;
-import static io.onedev.k8shelper.KubernetesHelper.buildRestClient;
-import static io.onedev.k8shelper.KubernetesHelper.checkStatus;
+import static io.onedev.k8shelper.KubernetesHelper.buildWorkerClient;
+import static io.onedev.k8shelper.KubernetesHelper.checkWorkerStatus;
 import static io.onedev.k8shelper.KubernetesHelper.replacePlaceholders;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.Arrays.stream;
@@ -228,14 +228,14 @@ public class JobUtils {
 	}
 
 	public static boolean isJobRunning(String serverUrl, String token, @Nullable SSLFactory sslFactory) {
-		Client client = buildRestClient(sslFactory);
+		Client client = buildWorkerClient(sslFactory);
 		try {
 			WebTarget target = client.target(serverUrl)
 					.path("~api/worker/job-running")
 					.queryParam("token", token);
 			Invocation.Builder builder = target.request();
 			try (Response response = builder.get()) {
-				checkStatus(response);
+				checkWorkerStatus("GET", target, response, token);
 				return switch (response.readEntity(String.class).strip()) {
 					case "true" -> true;
 					case "false" -> false;

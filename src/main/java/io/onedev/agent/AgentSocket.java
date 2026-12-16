@@ -29,7 +29,7 @@ import static io.onedev.k8shelper.JobHelper.BUILD_PATH;
 import static io.onedev.k8shelper.JobHelper.downloadDependencies;
 import static io.onedev.k8shelper.JobHelper.runServerStep;
 import static io.onedev.k8shelper.JobHelper.stringifyStepPosition;
-import static io.onedev.k8shelper.KubernetesHelper.buildRestClient;
+import static io.onedev.k8shelper.KubernetesHelper.buildWorkerClient;
 import static io.onedev.k8shelper.KubernetesHelper.cloneRepository;
 import static io.onedev.k8shelper.KubernetesHelper.initRepository;
 import static io.onedev.k8shelper.KubernetesHelper.replacePlaceholders;
@@ -238,13 +238,13 @@ public class AgentSocket implements Runnable {
 					File logbackConfigFile = new File(Agent.installDir, "conf/logback.xml");
 					if (!versionAtServer.equals(Agent.version)) {
 						logger.info("Updating agent to version " + versionAtServer + "...");
-                        try (var client = buildRestClient(Agent.sslFactory)) {
+                        try (var client = buildWorkerClient(Agent.sslFactory)) {
                             WebTarget target = client.target(Agent.serverUrl).path("~downloads/agent-lib");
                             Invocation.Builder builder = target.request();
                             builder.header(HttpHeaders.AUTHORIZATION, KubernetesHelper.BEARER + " " + Agent.token);
 
                             try (Response response = builder.get()) {
-                                KubernetesHelper.checkStatus(response);
+                                KubernetesHelper.checkWorkerStatus("GET", target, response, Agent.token);
 
                                 File newLibDir = new File(Agent.installDir, "lib/" + versionAtServer);
                                 FileUtils.cleanDir(newLibDir);

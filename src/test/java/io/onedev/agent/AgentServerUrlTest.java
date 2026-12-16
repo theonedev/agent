@@ -100,6 +100,10 @@ class AgentServerUrlTest {
 			try (exchange) {
 				String path = exchange.getRequestURI().getPath();
 				String method = exchange.getRequestMethod();
+				if (!List.of("OneDev-Worker/1.0").equals(exchange.getRequestHeaders().get("User-Agent"))) {
+					exchange.sendResponseHeaders(400, -1);
+					return;
+				}
 				requests.add(method + " " + path);
 				exchange.getRequestBody().readAllBytes();
 				byte[] body = new byte[0];
@@ -220,6 +224,7 @@ class AgentServerUrlTest {
 				if (data instanceof TestDockerWorkspaceData) {
 					var connectionCommand = dockerCalls.get(2);
 					assertTrue(connectionCommand.contains("curlimages/curl:"));
+					assertTrue(connectionCommand.contains("--user-agent OneDev-Worker/1.0"));
 					assertTrue(connectionCommand.endsWith(serverUrl + "/~api/worker/test?token=" + data.getToken()));
 				}
 			} else {
@@ -245,6 +250,27 @@ class AgentServerUrlTest {
 		assertEquals(List.of("GET /system/~api/worker/dependencies", "GET /system/~api/worker/job-cache",
 				"POST /system/~api/worker/run-server-step",
 				"HEAD /system/~api/worker/job-cache", "POST /system/~api/worker/job-cache"), requests);
+	}
+
+	@Test
+	void workerErrorsIdentifyTheProxyWithoutExposingTheRequestToken() {
+		systemServer.createContext("/system/~api/worker/test", exchange -> {
+			try (exchange) {
+				exchange.getResponseHeaders().set("Server", "cloudflare");
+				exchange.getResponseHeaders().set("CF-Ray", "example-ray");
+				exchange.getResponseHeaders().set("Content-Type", "text/html");
+				var body = ("<html>" + exchange.getRequestURI() + "</html>").getBytes(UTF_8);
+				exchange.sendResponseHeaders(403, body.length);
+				exchange.getResponseBody().write(body);
+			}
+		});
+		var error = assertThrows(ExplicitException.class,
+				() -> RuntimeTestUtils.testServerConnection(serverUrl, "test-secret", null, logger));
+		assertTrue(error.getMessage().contains("GET /system/~api/worker/test failed (HTTP 403)"));
+		assertTrue(error.getMessage().contains("Server: cloudflare"));
+		assertTrue(error.getMessage().contains("CF-Ray: example-ray"));
+		assertFalse(error.getMessage().contains("test-secret"));
+		assertFalse(error.getMessage().contains("<html>"));
 	}
 
 	@Test
