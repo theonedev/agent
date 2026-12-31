@@ -281,10 +281,16 @@ public class WorkspaceUtils {
 	public static List<String> buildTmuxSessionArgs(String shellId, String shellExecutable,
 													List<String> shellArgs, Map<String, String> envVars) {
 		// Each OneDev terminal has a dedicated tmux server and socket.
-		var args = new ArrayList<>(List.of("-L", "onedev-" + shellId));
+		var args = new ArrayList<>(List.of("-L", "onedev-" + shellId,
+				"set-option", "-s", "escape-time", "25", ";",
+				"set-option", "-g", "history-limit", "10000", ";"));
 		if (!shellArgs.isEmpty()) {
-			// Set retention before starting even an immediately exiting task.
+			// Configure retention before even a short-lived task can exit. The default
+			// exit banner moves the cursor to the bottom, scrolling errors out on resize.
 			args.addAll(List.of("set-option", "-g", "remain-on-exit", "on", ";",
+					"set-option", "-g", "remain-on-exit-format", "", ";",
+					"set-option", "-ag", "window-status-current-format",
+					"#{?pane_dead, [#{?pane_dead_signal,signal #{pane_dead_signal},exit #{pane_dead_status}}],}", ";",
 					"new-session", "-d", "-n", "Task"));
 		} else {
 			args.add("new-session");
